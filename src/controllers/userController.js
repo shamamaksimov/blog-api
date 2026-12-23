@@ -1,6 +1,6 @@
+const bcrypt = require('bcryptjs');
 const prisma = require('../config/db');
 
-// GET /api/users - Список с пагинацией
 exports.getUsers = async (req, res) => {
   try {
     const page = parseInt(req.query.page) || 1;
@@ -11,14 +11,14 @@ exports.getUsers = async (req, res) => {
       prisma.user.findMany({
         skip,
         take: limit,
-        include: { posts: true }, // Посты спарсены по дате создания (по умолчанию по id/createdAt)
+        include: { posts: { orderBy: { createdAt: 'desc' } } },
         orderBy: { createdAt: 'desc' },
       }),
       prisma.user.count(),
     ]);
 
     res.json({
-      data: users,
+      data: users.map(({ password, ...u }) => u),
       meta: { total, page, limit, pages: Math.ceil(total / limit) },
     });
   } catch (error) {
@@ -26,7 +26,6 @@ exports.getUsers = async (req, res) => {
   }
 };
 
-// GET /api/users/:id - Пользователь с постами
 exports.getUserById = async (req, res) => {
   try {
     const id = parseInt(req.params.id);
@@ -34,26 +33,26 @@ exports.getUserById = async (req, res) => {
       where: { id },
       include: { posts: { orderBy: { createdAt: 'desc' } } },
     });
-
     if (!user) return res.status(404).json({ error: 'User not found' });
-    res.json(user);
+    const { password, ...safe } = user;
+    res.json(safe);
   } catch (error) {
     res.status(500).json({ error: error.message });
   }
 };
 
-// POST /api/users - Создать пользователя
 exports.createUser = async (req, res) => {
   try {
-    const { email, name } = req.body;
-    if (!email || !name) {
-      return res.status(400).json({ error: 'Email and name are required' });
+    const { email, name, password, role } = req.body;
+    if (!email || !name || !password) {
+      return res.status(400).json({ error: 'Email, name and password are required' });
     }
-
+    const hash = await bcrypt.hash(password, 10);
     const user = await prisma.user.create({
-      data: { email, name },
+      data: { email, name, password: hash, role: role || 'USER' },
     });
-    res.status(201).json(user);
+    const { password: _, ...safe } = user;
+    res.status(201).json(safe);
   } catch (error) {
     if (error.code === 'P2002') {
       return res.status(409).json({ error: 'Email already exists' });
@@ -62,35 +61,45 @@ exports.createUser = async (req, res) => {
   }
 };
 
-// PATCH /api/users/:id - Обновить пользователя
 exports.updateUser = async (req, res) => {
   try {
     const id = parseInt(req.params.id);
-    const { email, name } = req.body;
+    const { email, name, password } = req.body;
+    const data = {};
+    if (email !== undefined) data.email = email;
+    if (name !== undefined) data.name = name;
+    if (password !== undefined) data.password = await bcrypt.hash(password, 10);
 
-    const user = await prisma.user.update({
-      where: { id },
-      data: { email, name },
-    });
-    res.json(user);
+    const user = await prisma.user.update({ where: { id }, data });
+    const { password: _, ...safe } = user;
+    res.json(safe);
   } catch (error) {
-    if (error.code === 'P2025') {
-      return res.status(404).json({ error: 'User not found' });
-    }
+    if (error.code === 'P2025') return res.status(404).json({ error: 'User not found' });
     res.status(500).json({ error: error.message });
   }
 };
 
-// DELETE /api/users/:id - Удалить пользователя
 exports.deleteUser = async (req, res) => {
   try {
     const id = parseInt(req.params.id);
     await prisma.user.delete({ where: { id } });
     res.status(204).send();
   } catch (error) {
-    if (error.code === 'P2025') {
-      return res.status(404).json({ error: 'User not found' });
-    }
+    if (error.code === 'P2025') return res.status(404).json({ error: 'User not found' });
     res.status(500).json({ error: error.message });
+  }
+};
+
+exports.updateUserRole = async (req, res) => {
+  try {
+    const id = parseInt(req.params.id);
+    const { role } = req.body;
+    if (!['USER', 'MODERATOR', 'ADMIN'].includes(role)) {
+      return res.status(400).json({ error: 'Invalid role' });
+    }
+    const user = await prisma.user.update({ where: { id }, data: { role } });
+    res.json({ id: user.id, role: user.role });
+  } catch (e) {
+    res.status(500).json({ error: e.message });
   }
 };
